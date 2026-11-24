@@ -1,6 +1,14 @@
 from urllib.parse import urlsplit, urljoin
 from bs4 import BeautifulSoup, Tag
+from typing import TypedDict
 
+
+class PageData(TypedDict):
+    url: str
+    heading: str
+    first_paragraph: str
+    outgoing_links: list[str]
+    image_urls: list[str]
 
 def normalize_url(url):
     link = urlsplit(url)
@@ -18,7 +26,8 @@ def get_first_paragraph_from_html(html: str) -> str:
     first_p = soup.find("main")
     p_tag = soup.find("p")
     if first_p and first_p.find("p"):
-        return first_p.get_text(strip=True) if isinstance(first_p, Tag) else ""    
+        p_in_main = first_p.find("p")
+        return p_in_main.get_text(strip=True) if isinstance(p_in_main, Tag) else ""    
     return p_tag.get_text(strip=True) if isinstance(p_tag, Tag) else ""
 
 def get_urls_from_html(html: str, base_url) -> list[str]:
@@ -32,3 +41,12 @@ def get_images_from_html(html, base_url):
     imgs = soup.find_all("img", src=True)
     attr = [tag.get("src") for tag in imgs if tag.get("src")]
     return [urljoin(base_url, img) for img in attr]
+
+def extract_page_data(html: str, page_url: str) -> PageData:
+    return {
+        "url": page_url,
+        "heading": get_heading_from_html(html),
+        "first_paragraph": get_first_paragraph_from_html(html),
+        "outgoing_links": get_urls_from_html(html, page_url),
+        "image_urls": get_images_from_html(html, page_url),
+    }

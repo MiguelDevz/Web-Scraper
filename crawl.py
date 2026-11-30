@@ -1,6 +1,9 @@
 from urllib.parse import urlsplit, urljoin
 from bs4 import BeautifulSoup, Tag
 from typing import TypedDict
+import requests
+import asyncio
+import aiohttp
 
 
 class PageData(TypedDict):
@@ -50,3 +53,95 @@ def extract_page_data(html: str, page_url: str) -> PageData:
         "outgoing_links": get_urls_from_html(html, page_url),
         "image_urls": get_images_from_html(html, page_url),
     }
+
+def get_html(url: str) -> str:
+    r = requests.get(url, headers={"User-Agent": "BootCrawler/1.0"})
+    r.raise_for_status()
+    content_type = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
+    if content_type != "text/html":
+        raise ValueError(f"Expected text/html, got {content_type or 'no Content-Type'}")
+    return r.text
+
+
+def old_crawl_page(base_url, current_url=None, page_data=None):
+    if current_url is None:
+        current_url = base_url
+    if page_data is None:
+        page_data = {}
+    if urlsplit(base_url).netloc != urlsplit(current_url).netloc:
+        return page_data
+    current_normalized = normalize_url(current_url)
+    if current_normalized in page_data:
+        return page_data
+    html = get_html(current_url)
+    print(html)
+    page = extract_page_data(html, current_url)
+    page_data[current_normalized] = page
+    for link in page["outgoing_links"]:
+        crawl_page(base_url, link, page_data)
+    return page_data
+
+
+class AsyncCrawler:
+    def __init__(self, base_url, max_concurrency):
+        self.base_url = base_url
+        self.base_domain = urlsplit(base_url).netloc
+        self.page_data = {}
+        self.visited = set()
+        self.lock = asyncio.Lock()
+        self.semaphore = asyncio.Semaphore(max_concurrency)
+        self.session = None
+
+    async def __aenter__(self):
+        self.session = aiohttp.ClientSession()
+        return self
+
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.session.close()
+
+    async def add_page_visit(self, normalized_url):
+        async with self.lock:
+            if normalized_url in self.visited:
+                return False
+            self.visited.add(normalized_url)
+            return True
+
+    async def get_html(self, url):
+        async with self.session.get(url, headers={"User-Agent": "BootCrawler/1.0"}) as response:
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if content_type != "text/html":
+                raise ValueError(f"Expected text/html, got {content_type or 'no Content-Type'}")
+            return await response.text()
+
+
+    async def crawl_page(self, current_url):
+        if current_url == None:
+            current_url = self.base_url
+        if urlsplit(current_url).netloc != self.base_domain:
+            return
+        normalized = normalize_url(current_url)
+        is_new = await self.add_page_visit(normalized)
+        if not is_new:
+            return
+        async with self.semaphore:
+            try:
+                html = await self.get_html(current_url)
+            except Exception as e:
+                print(e)
+                return
+        page = extract_page_data(html, current_url)
+        async with self.lock:
+            self.page_data[normalized] = page
+        tasks = [asyncio.create_task(self.crawl_page(link)) for link in page["outgoing_links"]]
+        await asyncio.gather(*tasks)
+
+        
+    async def crawl(self):
+        await self.crawl_page(self.base_url)
+        return self.page_data
+
+async def crawl_site_async(base_url, max_concurrency=10):
+    async with AsyncCrawler(base_url, max_concurrency) as crawler:
+        return await crawler.crawl()
